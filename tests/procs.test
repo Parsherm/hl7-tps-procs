@@ -1,0 +1,100 @@
+# Each TPS proc, run through the harness exactly as the engine would call it.
+source [file join [file dirname [file normalize [info script]]] helpers.tcl]
+
+# --- tps_kill_by_field -------------------------------------------------------
+test kill-1 {test patient is killed and logged} -body {
+    set r [tps_run tps_kill_by_field [sample ADT_A01_test_patient.hl7] \
+               {{FIELD PID-5.1} {VALUES {ZZTEST TEST}}}]
+    list [dict get $r disposition] [dict get $r log]
+} -result {KILL {{Killed MSG10003: PID-5.1 = ZZTEST}}}
+
+test kill-2 {real patient continues} -body {
+    dict get [tps_run tps_kill_by_field [sample ADT_A08_clean.hl7] \
+                  {{FIELD PID-5.1} {VALUES {ZZTEST}}}] disposition
+} -result CONTINUE
+
+test kill-3 {match is case-insensitive} -body {
+    dict get [tps_run tps_kill_by_field [sample ADT_A01_test_patient.hl7] \
+                  {{FIELD PID-5.1} {VALUES {zztest}}}] disposition
+} -result KILL
+
+test kill-4 {missing ARGS fails at start, before any message} -body {
+    tps_run tps_kill_by_field [sample ADT_A08_clean.hl7] {}
+} -returnCodes error -match glob -result {*ARGS must include FIELD and VALUES*}
+
+# --- tps_strip_segments ------------------------------------------------------
+test strip-1 {NK1 and AL1 removed, the rest kept in order} -body {
+    set r [tps_run tps_strip_segments [sample ADT_A01_needs_cleanup.hl7] {{SEGMENTS {NK1 AL1}}}]
+    hl7::segmentNames [dict get $r message]
+} -result {MSH EVN PID PV1}
+
+test strip-2 {nothing to remove: message unchanged, nothing logged} -body {
+    set msg [hl7::normalize [sample ADT_A08_clean.hl7]]
+    set r [tps_run tps_strip_segments $msg {{SEGMENTS {NK1}}}]
+    list [expr {[dict get $r message] eq $msg}] [dict get $r log]
+} -result {1 {}}
+
+# --- tps_map_codes -----------------------------------------------------------
+set sexArgs {{FIELD PID-8} {TABLE {MALE M FEMALE F M M F F}} {DEFAULT U}}
+
+test map-1 {Female becomes F} -body {
+    set r [tps_run tps_map_codes [sample ADT_A01_needs_cleanup.hl7] $sexArgs]
+    hl7::getField [dict get $r message] PID-8
+} -result F
+
+test map-2 {already-correct code is left alone, nothing logged} -body {
+    set r [tps_run tps_map_codes [sample ADT_A08_clean.hl7] $sexArgs]
+    list [hl7::getField [dict get $r message] PID-8] [dict get $r log]
+} -result {M {}}
+
+test map-3 {unknown code uses DEFAULT} -body {
+    set msg [hl7::setField [sample ADT_A08_clean.hl7] PID-8 X]
+    hl7::getField [dict get [tps_run tps_map_codes $msg $sexArgs] message] PID-8
+} -result U
+
+test map-4 {unknown code without DEFAULT is unchanged} -body {
+    set msg [hl7::setField [sample ADT_A08_clean.hl7] PID-8 X]
+    hl7::getField [dict get [tps_run tps_map_codes $msg {{FIELD PID-8} {TABLE {MALE M}}}] message] PID-8
+} -result X
+
+test map-5 {TABLE must be pairs} -body {
+    tps_run tps_map_codes [sample ADT_A08_clean.hl7] {{FIELD PID-8} {TABLE {MALE}}}
+} -returnCodes error -match glob -result {*pairs*}
+
+# --- tps_normalize_phone -----------------------------------------------------
+proc phoneOut {raw} {
+    set msg [hl7::setField [sample ADT_A08_clean.hl7] PID-13 $raw]
+    hl7::getField [dict get [tps_run tps_normalize_phone $msg {{FIELD PID-13}}] message] PID-13
+}
+
+test phone-1 {dots}                -body { phoneOut 614.555.0101 }     -result (614)555-0101
+test phone-2 {dashes}              -body { phoneOut 614-555-0101 }     -result (614)555-0101
+test phone-3 {US country code}     -body { phoneOut "1 614 555 0101" } -result (614)555-0101
+test phone-4 {already standard}    -body { phoneOut (614)555-0101 }    -result (614)555-0101
+test phone-5 {not 10 digits: left unchanged, not guessed} -body { phoneOut 555-0101 } -result 555-0101
+
+test phone-6 {not 10 digits is logged for review} -body {
+    set msg [hl7::setField [sample ADT_A08_clean.hl7] PID-13 555-0101]
+    dict get [tps_run tps_normalize_phone $msg {}] log
+} -match glob -result {*left unchanged*}
+
+# --- tps_require_fields ------------------------------------------------------
+test require-1 {missing MRN goes to ERROR with the reason logged} -body {
+    set r [tps_run tps_require_fields [sample ADT_A01_missing_mrn.hl7] {{FIELDS {PID-3.1 PID-5.1}}}]
+    list [dict get $r disposition] [dict get $r log]
+} -result {ERROR {{Error MSG10004: missing PID-3.1}}}
+
+test require-2 {complete message continues} -body {
+    dict get [tps_run tps_require_fields [sample ADT_A08_clean.hl7] {{FIELDS {PID-3.1 PID-5.1}}}] disposition
+} -result CONTINUE
+
+# --- every proc follows the template ------------------------------------------
+test template-1 {every proc handles time and shutdown modes and rejects unknown modes} -body {
+    set bad {}
+    foreach p {tps_kill_by_field tps_strip_segments tps_map_codes tps_normalize_phone tps_require_fields} {
+        $p {MODE time}
+        $p {MODE shutdown}
+        if {![catch {$p {MODE bogus}}]} { lappend bad $p }
+    }
+    set bad
+} -result {}

@@ -1,0 +1,51 @@
+# The harness behaves like the engine: keyed lists, handles, dispositions.
+source [file join [file dirname [file normalize [info script]]] helpers.tcl]
+
+test keylget-1 {returns a value} -body {
+    set kl {{MODE run} {MSGID message0}}
+    keylget kl MODE
+} -result run
+
+test keylget-2 {nested key with dots} -body {
+    set kl {{ARGS {{FIELD PID-5.1} {VALUES {A B}}}}}
+    keylget kl ARGS.FIELD
+} -result PID-5.1
+
+test keylget-3 {with a variable: 1 and sets it when found} -body {
+    set kl {{MODE run}}
+    list [keylget kl MODE m] $m
+} -result {1 run}
+
+test keylget-4 {with a variable: 0 when missing} -body {
+    set kl {{MODE run}}
+    keylget kl NOPE x
+} -result 0
+
+test keylget-5 {without a variable: error when missing} -body {
+    set kl {{MODE run}}
+    keylget kl NOPE
+} -returnCodes error -match glob -result {key "NOPE" not found*}
+
+test msg-1 {msgset changes what msgget returns} -body {
+    set mh [msgcreate "A"]
+    msgset $mh "B"
+    msgget $mh
+} -result B
+
+test run-1 {a proc returning an unknown disposition is rejected} -setup {
+    proc tps_bad {args} {
+        keylget args MODE mode
+        if {$mode eq "run"} { return [list "MAYBE [keylget args MSGID]"] }
+    }
+} -body {
+    tps_run tps_bad "MSH|^~\\&|A"
+} -returnCodes error -match glob -result {*unknown disposition "MAYBE"*}
+
+test stack-1 {a stack stops at the first KILL} -body {
+    set stack {
+        {tps_kill_by_field   {{FIELD PID-5.1} {VALUES {ZZTEST}}}}
+        {tps_strip_segments  {{SEGMENTS {PV1}}}}
+    }
+    set r [tps_stack $stack [sample ADT_A01_test_patient.hl7]]
+    list [dict get $r disposition] [dict get $r decidedBy]
+} -result {KILL tps_kill_by_field}

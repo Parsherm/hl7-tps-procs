@@ -1,0 +1,39 @@
+# HL7 field helpers, including the MSH numbering quirk.
+source [file join [file dirname [file normalize [info script]]] helpers.tcl]
+
+set m [sample ADT_A01_needs_cleanup.hl7]
+
+test get-1 {MSH-1 is the field separator itself} -body { hl7::getField $m MSH-1 } -result |
+test get-2 {MSH-2 holds the delimiters, never split} -body { hl7::getField $m MSH-2 } -result {^~\&}
+test get-3 {MSH numbering is shifted by one} -body { hl7::getField $m MSH-9.1 } -result ADT
+test get-4 {MSH-10 control ID} -body { hl7::getField $m MSH-10 } -result MSG10001
+test get-5 {PID-3.1 is the MRN} -body { hl7::getField $m PID-3.1 } -result 100001
+test get-6 {PID-5.2 is the first name} -body { hl7::getField $m PID-5.2 } -result JANE
+test get-7 {missing field is empty, not an error} -body { hl7::getField $m PID-99 } -result {}
+test get-8 {missing segment is empty} -body { hl7::getField $m OBX-5 } -result {}
+
+test set-1 {set a whole field} -body {
+    hl7::getField [hl7::setField $m PID-8 F] PID-8
+} -result F
+
+test set-2 {set one component, keep the others} -body {
+    set m2 [hl7::setField $m PID-5.2 JANET]
+    list [hl7::getField $m2 PID-5.1] [hl7::getField $m2 PID-5.2] [hl7::getField $m2 PID-5.3]
+} -result {DOE JANET A}
+
+test set-3 {setting past the end pads with empty fields} -body {
+    set m2 [hl7::setField "MSH|^~\\&|A\rPID|1" PID-5.1 ROE]
+    lindex [split $m2 "\r"] 1
+} -result {PID|1||||ROE}
+
+test set-4 {MSH-2 cannot be overwritten} -body {
+    hl7::setField $m MSH-2 x
+} -returnCodes error -match glob -result {*delimiters*}
+
+test delete-1 {segments are removed; MSH is always kept} -body {
+    hl7::segmentNames [hl7::deleteSegments $m {NK1 AL1 MSH}]
+} -result {MSH EVN PID PV1}
+
+test normalize-1 {\n line endings become \r} -body {
+    llength [split [hl7::normalize "MSH|a\nPID|b\r\nPV1|c"] "\r"]
+} -result 3
